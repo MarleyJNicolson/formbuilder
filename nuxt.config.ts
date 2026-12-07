@@ -29,8 +29,8 @@ export default defineNuxtConfig({
 
   // Server-only: read from NUXT_SUPABASE_URL and NUXT_SUPABASE_KEY (see .env).
   runtimeConfig: {
-    supabaseUrl: '',
-    supabaseKey: ''
+    supabaseUrl: 'https://rdiqcwbcnmkfxfvmtgtw.supabase.co',
+    supabaseKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJkaXFjd2Jjbm1rZnhmdm10Z3R3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY2NTA1MDgsImV4cCI6MjExMjIyNjUwOH0.NZFLZNvuhaJGaM5O8Rm4nEaXn4cYU1Qwuow4n1o-TZ4'
   },
 
   eslint: {
