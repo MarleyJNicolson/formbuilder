@@ -4,7 +4,7 @@
 //   questions = the components inside a step (Title & Name, Input, Radio, ...)
 // Field types are the palette in the Figma document (frame "DisplayTypes"): Components, Smart components and Templates.
 
-export type FieldGroupKey = 'components' | 'smart' | 'templates'
+export type FieldGroupKey = 'content' | 'components' | 'smart' | 'templates'
 export type ColumnWidth = 'full' | 'half' | 'third'
 
 export interface FieldTypeDef {
@@ -25,6 +25,15 @@ export interface FieldTypeGroup {
 }
 
 export const fieldTypeGroups: FieldTypeGroup[] = [
+  {
+    // Content is shown to the user but takes no answer.
+    group: 'content',
+    label: 'Content',
+    types: [
+      { key: 'content_title', label: 'Title', group: 'content', displayOnly: true },
+      { key: 'content_alert', label: 'Alert block', group: 'content', displayOnly: true }
+    ]
+  },
   {
     group: 'components',
     label: 'Components',
@@ -55,7 +64,8 @@ export const fieldTypeGroups: FieldTypeGroup[] = [
     types: [
       { key: 'template_vehicle_lookup', label: 'Vehicle registration', group: 'templates' },
       { key: 'template_finance_steps', label: 'Finance Steps', group: 'templates', displayOnly: true },
-      { key: 'template_selected_finance', label: 'selected finance', group: 'templates' }
+      { key: 'template_selected_finance', label: 'selected finance', group: 'templates' },
+      { key: 'template_telesales_declaration', label: 'Telesales declaration', group: 'templates' }
     ]
   }
 ]
@@ -74,6 +84,15 @@ export const fieldTypeMap: Record<string, FieldTypeDef> = Object.fromEntries(
 /** A template shows its text and takes no answer, so it is never required and never counted. */
 export function isDisplayOnly(question: Pick<QuestionDef, 'type'>): boolean {
   return fieldTypeMap[question.type]?.displayOnly === true
+}
+
+/** Content is shown to the user and takes no answer: a Title or an Alert block. */
+export function isContent(question: Pick<QuestionDef, 'type'>): boolean {
+  return fieldTypeMap[question.type]?.group === 'content'
+}
+
+export function isAlertBlock(question: Pick<QuestionDef, 'type'>): boolean {
+  return question.type === 'content_alert'
 }
 
 export type ConditionOperator = 'equals' | 'not_equals' | 'empty'
@@ -114,6 +133,10 @@ export interface QuestionDef {
    * and shown like a question. Empty for an ordinary component.
    */
   parts: QuestionDef[]
+  /** A declaration's text, shown above its confirmation message (the label). Empty for other components. */
+  declarationText: string
+  /** An alert block's message, shown under its title (the label). Empty for other components. */
+  message: string
   /**
    * A part of a component is saved as an answer. Unsaved parts only help the user fill in
    * the saved ones, such as the search in Vehicle Lookup that fills Make and Model.
@@ -139,11 +162,21 @@ export interface StepDef {
   questions: QuestionDef[]
 }
 
+/**
+ * Content across a phase (a title or an alert block). Its position is the index of the step it sits above;
+ * a position equal to the number of steps puts it after the last step.
+ */
+export interface PhaseContent {
+  position: number
+  question: QuestionDef
+}
+
 /** A tab across the top of the journey: Quick Start, Qualify, Handover. */
 export interface PhaseDef {
   id: string
   title: string
   icon: string
+  content?: PhaseContent[]
   steps: StepDef[]
 }
 
@@ -189,6 +222,8 @@ export function makeQuestion(type: string, label?: string): QuestionDef {
     hideWhen: [],
     requiredWhen: [],
     saved: true,
+    declarationText: '',
+    message: '',
     // Title & Name starts with three parts: a title choice and two name inputs.
     parts: type === 'name'
       ? [makeQuestion('smart_select', 'Title'), makeQuestion('text', 'First Name'), makeQuestion('text', 'Second Name')]
@@ -211,9 +246,14 @@ export function makeStep(title = 'New step'): StepDef {
   }
 }
 
+/** The content that sits above the step at this index, in the order it was added. */
+export function contentAt(phase: PhaseDef, position: number): PhaseContent[] {
+  return (phase.content ?? []).filter(item => item.position === position)
+}
+
 /** A new phase (tab). It starts with one step so the tab is never empty. */
 export function makePhase(title = 'New phase'): PhaseDef {
-  return { id: newId(), title, icon: 'i-lucide-circle', steps: [makeStep('Step 1')] }
+  return { id: newId(), title, icon: 'i-lucide-circle', content: [], steps: [makeStep('Step 1')] }
 }
 
 function sampleQuestion(type: string, label: string, options: string[] = [], extra: Partial<QuestionDef> = {}): QuestionDef {
@@ -229,6 +269,11 @@ function sampleQuestion(type: string, label: string, options: string[] = [], ext
  * shows in each card, in the same order. Qualify and Handover repeat some customer and
  * vehicle inputs. They share question keys with Quick Start, so an answer given once carries across.
  */
+/** A new, empty form: one phase with one step, and no content. */
+export function emptySchema(): FormSchema {
+  return { title: 'New form', phases: [makePhase('Phase 1')] }
+}
+
 export function defaultSchema(): FormSchema {
   const card = (title: string, icon: string, questions: QuestionDef[], optional = false): StepDef => {
     const s = makeStep(title)
@@ -247,7 +292,14 @@ export function defaultSchema(): FormSchema {
     'declaration',
     'Please confirm that you have provided the customer with details of their statutory rights, and they have confirmed they will consider these before proceeding',
     [],
-    { required: true, questionKey: 'part_exchange_rights', hideWhen: [approachNotFaceToFace()] }
+    {
+      required: true,
+      inSummary: false,
+      questionKey: 'part_exchange_rights',
+      hideWhen: [approachNotFaceToFace()],
+      // The two text inputs of the Declaration component in the Part Exchange design.
+      declarationText: 'If you have a part exchange vehicle with outstanding finance, under Financial Conduct Authority (FCA) rules, we must make you aware that Section 99 of the Consumer Credit Act 1974 sets out the circumstances in which you can voluntarily terminate a regulated Hire Purchase (HP), Conditional Sale or Personal Contract Purchase (PCP) agreement.\n\nPlease note these rights are not applicable to personal loans.\n\nThis covers both new and used vehicles. Details of how this right can be triggered can be found by contacting your existing vehicle finance provider.'
+    }
   )
 
   // Title & Name is one component holding three answers: Title, First Name and Second Name.
@@ -312,6 +364,24 @@ export function defaultSchema(): FormSchema {
     })
   ]
 
+  // Telesales declaration is the second Welcome page, for sales by telephone. Each Yes/No
+  // question is a part of the template, answered in turn (design frames 2:37384 and 2:37601).
+  const telesalesDeclaration = (): QuestionDef => sampleQuestion('template_telesales_declaration', 'Telesales declaration', [], {
+    questionKey: 'telesales_declaration',
+    hideWhen: [{ questionKey: 'approach', operator: 'equals', value: 'Face-to-face' }],
+    parts: [
+      { label: 'Firstly, I should make you aware that all calls are recorded for training and monitoring purposes. Is that okay with you?', key: 'calls_recorded' },
+      { label: "Before we go any further, for your protection our finance products are regulated by the Financial Conduct Authority. Is it okay if I keep to the abbreviated version of the Financial Conduct Authority's requirements?", key: 'fca_abbreviated' },
+      { label: 'Are you happy to proceed?', key: 'happy_to_proceed' }
+    ].map(part => ({
+      ...makeQuestion('radio', part.label),
+      questionKey: part.key,
+      options: ['Yes', 'No'],
+      required: true,
+      saved: true
+    }))
+  })
+
   // Quick Start (phase)
   const quick = makePhase('Quick Start')
   quick.icon = 'i-lucide-zap'
@@ -323,7 +393,8 @@ export function defaultSchema(): FormSchema {
     ]),
     card('Welcome', 'i-lucide-play-circle', [
       sampleQuestion('checkbox', 'I confirm I have presented the video to the customer in full', [], { required: true, questionKey: 'video_presented', hideWhen: [approachNotFaceToFace()] }),
-      sampleQuestion('checkbox', 'We will only use your data in line with our privacy policy', [], { required: true, questionKey: 'privacy_policy', hideWhen: [approachNotFaceToFace()] })
+      sampleQuestion('checkbox', 'We will only use your data in line with our privacy policy', [], { required: true, questionKey: 'privacy_policy', hideWhen: [approachNotFaceToFace()] }),
+      telesalesDeclaration()
     ]),
     card('Customer details', 'i-lucide-user', customerFields()),
     card('Vehicle of Interest', 'i-lucide-car', vehicleFields())
@@ -390,6 +461,30 @@ export function isEmptyAnswer(value: unknown): boolean {
   if (typeof value === 'string') return value.trim() === ''
   if (Array.isArray(value)) return value.length === 0
   return false
+}
+
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const phonePattern = /^\+?[\d\s()-]+$/
+
+/** True when the answer is present and in the right form for its component: an email, a phone number, an amount, or a ticked box. */
+export function isValidAnswer(item: QuestionDef, value: unknown): boolean {
+  if (isEmptyAnswer(value)) return false
+  switch (item.type) {
+    case 'email':
+      return typeof value === 'string' && emailPattern.test(value.trim())
+    case 'phone':
+      return typeof value === 'string' && phonePattern.test(value.trim()) && value.replace(/\D/g, '').length >= 7
+    case 'currency': {
+      const cleaned = String(value).replace(/[£,\s]/g, '')
+      const amount = typeof value === 'number' ? value : Number(cleaned)
+      return cleaned !== '' && Number.isFinite(amount) && amount >= 0
+    }
+    case 'checkbox':
+    case 'declaration':
+      return value === true
+    default:
+      return true
+  }
 }
 
 /** Yes/No answers are stored as booleans, so they compare as "yes" / "no". Matching ignores case. */
@@ -479,11 +574,32 @@ export function visibleQuestions(step: StepDef, answers: Answers): QuestionDef[]
 }
 
 /** How far through its required answers a step is, ignoring its own lock and enabled switch. */
-export function stepProgress(step: StepDef, answers: Answers): 'completed' | 'in_progress' | 'not_started' {
+/** True when every required answer in the step's visible questions has a value. */
+export function requiredAnswered(step: StepDef, answers: Answers): boolean {
   const questions = visibleQuestions(step, answers)
   const required = questions.flatMap(q => answerItems(q).filter(item => isItemRequired(q, item, answers)))
-  const requiredDone = required.filter(item => !isEmptyAnswer(answers[item.questionKey]))
-  if (required.length > 0 && requiredDone.length === required.length) return 'completed'
+  return required.length > 0 && required.every(item => isValidAnswer(item, answers[item.questionKey]))
+}
+
+/** Labels of the visible required items that have no valid value yet. Save and Proceed name these. */
+export function missingRequired(step: StepDef, answers: Answers): string[] {
+  return visibleQuestions(step, answers).flatMap(q =>
+    answerItems(q)
+      .filter(item => isItemRequired(q, item, answers) && !isValidAnswer(item, answers[item.questionKey]))
+      .map(item => item.label)
+  )
+}
+
+/**
+ * A step is complete once its required answers are valid. A step that loads with valid answers is complete.
+ * A step the user typed into also needs Save, and any change after Save makes it in progress again.
+ */
+export function stepProgress(step: StepDef, answers: Answers): 'completed' | 'in_progress' | 'not_started' {
+  const questions = visibleQuestions(step, answers)
+  if (requiredAnswered(step, answers)) {
+    if (answers[stepSavedKey(step)] === stepSnapshot(step, answers)) return 'completed'
+    return answers[stepEditedKey(step)] ? 'in_progress' : 'completed'
+  }
   const anyAnswer = questions.some(q => answerKeys(q).some(key => !isEmptyAnswer(answers[key])))
   return anyAnswer ? 'in_progress' : 'not_started'
 }
@@ -504,6 +620,22 @@ export function phaseState(phase: PhaseDef, answers: Answers): PhaseState {
 
 export function stepStatusKey(stepId: string): string {
   return `__step_${stepId}_status`
+}
+
+/** Holds the snapshot a step was saved with. */
+export function stepSavedKey(step: StepDef): string {
+  return `__step_${step.id}_saved`
+}
+
+/** Set once the user has typed into the step. Such a step needs Save before it completes. */
+export function stepEditedKey(step: StepDef): string {
+  return `__step_${step.id}_edited`
+}
+
+/** The step's answers as one string, so a save can tell whether the answers have changed since. */
+export function stepSnapshot(step: StepDef, answers: Answers): string {
+  const keys = step.questions.flatMap(q => answerKeys(q)).sort()
+  return JSON.stringify(keys.map(k => [k, answers[k] ?? null]))
 }
 
 /** A step's status from its answers: Completed when its required answers are done, In progress when started, else Not started. */
@@ -540,7 +672,8 @@ const jsonComponentType: Record<string, string> = {
 const templateComponentType: Record<string, string> = {
   template_vehicle_lookup: 'TemplateVehicleLookup',
   template_selected_finance: 'TemplateSelectedFinance',
-  template_finance_steps: 'TemplateFinanceSteps'
+  template_finance_steps: 'TemplateFinanceSteps',
+  template_telesales_declaration: 'TemplateTelesalesDeclaration'
 }
 
 /** A template is a hard-coded block: it has no props in the JSON. */
@@ -559,7 +692,7 @@ function jsonStepCondition(c: Condition) {
 }
 
 /** One component in the shape of the tech doc's examples: componentType, base, const, properties, features. */
-function componentJson(q: QuestionDef) {
+export function componentJson(q: QuestionDef) {
   const isGroup = q.parts.length > 0
   // The tech doc's CheckBox and declaration examples store a Boolean; everything else here stores a String.
   const valueType = (item: QuestionDef) => (item.type === 'checkbox' || item.type === 'declaration' || isDisplayOnly(item) ? 'Boolean' : 'String')
@@ -575,9 +708,15 @@ function componentJson(q: QuestionDef) {
   // Templates are hard-coded blocks, so they carry no props.
   const properties: Record<string, unknown> = isTemplate(q)
     ? {}
-    : q.type === 'checkbox' || q.type === 'declaration'
-      ? { message: q.label }
-      : { label: q.label, placeholder: q.placeholder, required: q.required, inSummary: q.inSummary }
+    : q.type === 'declaration'
+      ? { declaration: q.declarationText, message: q.label }
+      : q.type === 'checkbox'
+        ? { message: q.label }
+        : isAlertBlock(q)
+          ? { title: q.label, message: q.message ?? '' }
+        : isContent(q)
+          ? { text: q.label }
+          : { label: q.label, placeholder: q.placeholder, required: q.required, inSummary: q.inSummary }
   if (!isGroup && fieldTypeMap[q.type]?.hasOptions) properties.options = optionList(q)
 
   return {
@@ -593,30 +732,41 @@ function componentJson(q: QuestionDef) {
   }
 }
 
+/** One step (SalesStep) in the shape of the tech doc, with its components. */
+export function stepJson(step: StepDef) {
+  return {
+    stepType: 'SalesStep',
+    base: { id: step.id },
+    const: { disabled: 'Boolean', reasonForDisabling: step.disableReasons },
+    properties: {
+      icon: step.icon,
+      title: step.title,
+      readOnly: step.disableEdit
+    },
+    features: {
+      lockedwhen: step.lockedWhen.map(jsonStepCondition),
+      userCanDisable: { enabled: step.userCanDisable, reasons: step.disableReasons }
+    },
+    optional: step.optional,
+    questions: step.questions.map(componentJson)
+  }
+}
+
+/** One phase in the shape of the tech doc: its icon and title, with its SalesStep objects. */
+export function phaseJson(phase: PhaseDef) {
+  return {
+    id: phase.id,
+    title: phase.title,
+    icon: phase.icon,
+    content: (phase.content ?? []).map(item => ({ position: item.position, ...componentJson(item.question) })),
+    steps: phase.steps.map(stepJson)
+  }
+}
+
 /** The schema in the shape of the tech doc: phases hold SalesStep objects, which hold their components. */
 export function toJsonSchema(schema: FormSchema) {
   return {
     title: schema.title,
-    phases: schema.phases.map(phase => ({
-      id: phase.id,
-      title: phase.title,
-      icon: phase.icon,
-      steps: phase.steps.map(step => ({
-        stepType: 'SalesStep',
-        base: { id: step.id },
-        const: { disabled: 'Boolean', reasonForDisabling: step.disableReasons },
-        properties: {
-          icon: step.icon,
-          title: step.title,
-          readOnly: step.disableEdit
-        },
-        features: {
-          lockedwhen: step.lockedWhen.map(jsonStepCondition),
-          userCanDisable: { enabled: step.userCanDisable, reasons: step.disableReasons }
-        },
-        optional: step.optional,
-        questions: step.questions.map(componentJson)
-      }))
-    }))
+    phases: schema.phases.map(phaseJson)
   }
 }

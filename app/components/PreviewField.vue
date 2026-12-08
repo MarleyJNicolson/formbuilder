@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { QuestionDef } from '~/utils/formSchema'
-import { fieldTypeMap, isDisplayOnly } from '~/utils/formSchema'
+import { fieldTypeMap, isAlertBlock, isContent, isDisplayOnly } from '~/utils/formSchema'
 
 const props = defineProps<{
   question: QuestionDef
@@ -32,8 +32,19 @@ function set(value: unknown) {
 </script>
 
 <template>
+  <!-- Content: shown to the user, takes no answer. A title, or an alert block. -->
+  <UAlert
+    v-if="isAlertBlock(question)"
+    :title="question.label"
+    :description="question.message || undefined"
+    color="info"
+    variant="subtle"
+    icon="i-lucide-info"
+  />
+  <p v-else-if="isContent(question)" class="text-xl font-semibold">{{ question.label }}</p>
+
   <!-- Template: display-only text, takes no answer -->
-  <div v-if="isDisplayOnly(question)" class="space-y-2 rounded-md bg-elevated p-3 text-sm">
+  <div v-else-if="isDisplayOnly(question)" class="space-y-2 rounded-md bg-elevated p-3 text-sm">
     <p class="text-muted">{{ question.label }}</p>
     <ul v-if="question.parts.length" class="list-disc space-y-1 pl-5">
       <li v-for="part in question.parts" :key="part.id">{{ part.label }}</li>
@@ -87,11 +98,14 @@ function set(value: unknown) {
     />
   </UFormField>
 
-  <UCheckbox
-    v-else
-    :model-value="modelValue === true"
-    :label="question.label"
-    :help="question.placeholder || undefined"
-    @update:model-value="set"
-  />
+  <!-- Declaration: its text, then the confirmation message as a checkbox -->
+  <div v-else class="space-y-3">
+    <p v-if="question.declarationText" class="whitespace-pre-line text-sm">{{ question.declarationText }}</p>
+    <UCheckbox
+      :model-value="modelValue === true"
+      :label="question.label"
+      :help="question.placeholder || undefined"
+      @update:model-value="set"
+    />
+  </div>
 </template>

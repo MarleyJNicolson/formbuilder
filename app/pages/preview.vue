@@ -2,13 +2,19 @@
 import type { Answers, PhaseDef, QuestionDef, StepDef, StepState } from '~/utils/formSchema'
 import {
   answerItems,
+  contentAt,
   isDisplayOnly,
   isEmptyAnswer,
   isItemRequired,
   isQuestionRequired,
   isStepEnabled,
+  isValidAnswer,
+  missingRequired,
   phaseState,
+  stepEditedKey,
   stepEnabledKey,
+  stepSavedKey,
+  stepSnapshot,
   stepState,
   visibleQuestions,
   withStepFlags
@@ -23,7 +29,7 @@ onMounted(async () => {
   try {
     await openForm(route.query.id)
   } catch {
-    // Keep the sample if the saved form cannot be loaded.
+    // Keep the current form if the saved one cannot be loaded.
   }
 })
 
@@ -68,7 +74,7 @@ const progress = computed(() => {
       for (const item of answerItems(q)) {
         if (!isItemRequired(q, item, answers.value)) continue
         total++
-        if (!isEmptyAnswer(answers.value[item.questionKey])) done++
+        if (isValidAnswer(item, answers.value[item.questionKey])) done++
       }
     }
   }
@@ -99,41 +105,71 @@ function formatValue(q: QuestionDef, value: unknown): string {
   return String(value)
 }
 
-function setAnswer(key: string, value: unknown) {
-  answers.value = { ...answers.value, [key]: value }
+// Typing into a step marks it as edited there, so it needs Save before it completes.
+// A step that loads with valid answers (for example from a shared field) is complete with no Save.
+function setAnswer(key: string, value: unknown, step?: StepDef) {
+  const changes: Answers = { [key]: value }
+  if (step) changes[stepEditedKey(step)] = true
+  answers.value = { ...answers.value, ...changes }
 }
 
 function setStepEnabled(step: StepDef, on: boolean) {
   setAnswer(stepEnabledKey(step), on)
 }
 
-function toggleOpen(step: StepDef) {
-  // A locked or disabled step cannot be opened.
+/** A locked or disabled step cannot be opened. */
+function isClickable(step: StepDef): boolean {
   const state = stepState(step, flags.value)
-  if (state === 'locked' || state === 'disabled') return
-  openStepIds.value = openStepIds.value.includes(step.id)
-    ? openStepIds.value.filter(id => id !== step.id)
-    : [...openStepIds.value, step.id]
+  return state !== 'locked' && state !== 'disabled'
 }
 
+// Only one step is open at a time. Opening a step closes the others; an open step closes when clicked again.
+function toggleOpen(step: StepDef) {
+  if (!isClickable(step)) return
+  if (openStepIds.value.includes(step.id)) {
+    openStepIds.value = []
+    editingStepIds.value = editingStepIds.value.filter(id => id !== step.id)
+    return
+  }
+  openStepIds.value = [step.id]
+  editingStepIds.value = []
+}
+
+// Edit Details opens the completed step for editing, and closes the others.
 function startEdit(step: StepDef) {
-  editingStepIds.value = [...editingStepIds.value, step.id]
+  openStepIds.value = [step.id]
+  editingStepIds.value = [step.id]
 }
 
-function saveEdit(step: StepDef) {
+// Each step's message from its last Save, such as the answers still missing.
+const stepMessages = ref<Record<string, string>>({})
+
+// Save checks the step's required answers. Missing answers are named; a complete step closes.
+function saveStep(step: StepDef) {
+  const missing = missingRequired(step, answers.value)
+  if (missing.length) {
+    stepMessages.value = { ...stepMessages.value, [step.id]: `Complete ${missing.join(', ')} first.` }
+    return
+  }
+  stepMessages.value = { ...stepMessages.value, [step.id]: '' }
+  // Saving records the answers as they stand; the step is complete only while they match.
+  setAnswer(stepSavedKey(step), stepSnapshot(step, answers.value))
   editingStepIds.value = editingStepIds.value.filter(id => id !== step.id)
+  openStepIds.value = openStepIds.value.filter(id => id !== step.id)
 }
+
+// A message about missing answers goes once the answers change.
+watch(answers, () => {
+  stepMessages.value = {}
+}, { deep: true })
 
 function isEditing(step: StepDef): boolean {
   return editingStepIds.value.includes(step.id)
 }
 
-// In-progress steps and opened ones show their body; completed steps show a summary unless being edited.
+// The open step shows its body. Other steps show a summary (completed) or just their header.
 function showBody(step: StepDef): boolean {
-  const state = stepState(step, flags.value)
-  if (state === 'disabled' || state === 'locked') return false
-  if (state === 'completed') return isEditing(step)
-  return state === 'in_progress' || openStepIds.value.includes(step.id)
+  return isClickable(step) && openStepIds.value.includes(step.id)
 }
 
 function summaryFor(step: StepDef) {
@@ -160,11 +196,7 @@ function proceed() {
   const missing: string[] = []
   for (const step of phase.steps) {
     if (!isStepEnabled(step, answers.value)) continue
-    for (const q of visibleQuestions(step, answers.value)) {
-      for (const item of answerItems(q)) {
-        if (isItemRequired(q, item, answers.value) && isEmptyAnswer(answers.value[item.questionKey])) missing.push(item.label)
-      }
-    }
+    missing.push(...missingRequired(step, answers.value))
   }
   if (missing.length) {
     proceedMessage.value = `Complete ${missing.join(', ')} first.`
@@ -260,18 +292,43 @@ const legalEntity = ref(legalEntities[0]!)
           <h1 v-if="activePhase" class="border-b border-default pb-2 text-4xl font-semibold tracking-tight">{{ activePhase.title }}</h1>
 
           <template v-if="activePhase">
+            <template v-for="(step, index) in activePhase.steps" :key="step.id">
+            <!-- Phase content at this point: titles and alert blocks, nothing to answer -->
+            <PreviewField
+              v-for="item in contentAt(activePhase, index)"
+              :key="item.question.id"
+              :question="item.question"
+              :required="false"
+              :model-value="undefined"
+            />
             <UCard
-              v-for="step in activePhase.steps"
-              :key="step.id"
+              class="relative"
               :class="stepState(step, flags) === 'disabled' ? 'opacity-60' : stepState(step, flags) === 'locked' ? 'bg-elevated/60 text-dimmed' : ''"
-              :ui="{ header: 'px-5 py-4', body: 'px-5 py-4' }"
+              :ui="{ root: 'overflow-visible', header: 'px-5 py-4', body: 'px-5 py-4' }"
             >
+              <!-- Timeline: the line down to the next step, then this step's node on it -->
+              <span
+                v-if="index < activePhase.steps.length - 1"
+                class="absolute -left-10 top-12 -bottom-8 w-px -translate-x-1/2"
+                :class="stepState(step, flags) === 'completed' ? 'bg-primary' : 'bg-border'"
+              />
+              <span
+                class="absolute -left-10 top-4 z-10 flex size-8 -translate-x-1/2 items-center justify-center rounded-full text-sm font-semibold"
+                :class="stepState(step, flags) === 'completed'
+                  ? 'bg-primary text-inverted'
+                  : stepState(step, flags) === 'in_progress'
+                    ? 'border-2 border-primary bg-default text-primary'
+                    : 'border border-default bg-default text-muted'"
+              >
+                <UIcon v-if="stepState(step, flags) === 'completed'" name="i-lucide-check" class="size-4" />
+                <template v-else>{{ index + 1 }}</template>
+              </span>
               <template #header>
                 <div class="flex flex-wrap items-center justify-between gap-3">
                   <button
                     type="button"
                     class="flex items-center gap-3 text-left"
-                    :class="stepState(step, flags) === 'locked' ? 'cursor-not-allowed' : ''"
+                    :class="['locked', 'disabled'].includes(stepState(step, flags)) ? 'cursor-not-allowed' : 'cursor-pointer'"
                     @click="toggleOpen(step)"
                   >
                     <UIcon :name="step.icon" class="size-5" />
@@ -288,7 +345,16 @@ const legalEntity = ref(legalEntities[0]!)
                       <span class="text-sm">Enabled<span class="text-error">*</span></span>
                     </template>
                     <UButton
-                      v-if="stepState(step, flags) === 'completed' && !isEditing(step) && !step.disableEdit"
+                      v-if="isClickable(step) && (stepState(step, flags) !== 'completed' || openStepIds.includes(step.id))"
+                      :icon="openStepIds.includes(step.id) ? 'i-lucide-x' : 'i-lucide-play'"
+                      :label="openStepIds.includes(step.id) ? 'Close' : stepState(step, flags) === 'in_progress' ? 'Continue' : 'Start'"
+                      color="primary"
+                      variant="outline"
+                      size="sm"
+                      @click="toggleOpen(step)"
+                    />
+                    <UButton
+                      v-if="stepState(step, flags) === 'completed' && !isEditing(step) && !openStepIds.includes(step.id) && !step.disableEdit"
                       icon="i-lucide-square-pen"
                       label="Edit Details"
                       color="neutral"
@@ -302,8 +368,8 @@ const legalEntity = ref(legalEntities[0]!)
 
               <!-- Completed, not editing: read-only summary -->
               <dl
-                v-if="stepState(step, flags) === 'completed' && !isEditing(step)"
-                class="grid grid-cols-2 gap-x-8 gap-y-4 text-sm md:grid-cols-4"
+                v-if="stepState(step, flags) === 'completed' && !isEditing(step) && !openStepIds.includes(step.id)"
+                class="step-open grid grid-cols-2 gap-x-8 gap-y-4 text-sm md:grid-cols-4"
               >
                 <div v-for="row in summaryFor(step)" :key="row.label">
                   <dt class="font-medium">{{ row.label }}</dt>
@@ -313,7 +379,7 @@ const legalEntity = ref(legalEntities[0]!)
 
               <!-- Editing or in progress: components side by side where widths allow -->
               <template v-else-if="showBody(step)">
-                <div class="grid grid-cols-6 gap-x-6 gap-y-6">
+                <div class="step-open grid grid-cols-6 gap-x-6 gap-y-6">
                   <div
                     v-for="question in visibleQuestions(step, answers)"
                     :key="question.id"
@@ -327,7 +393,7 @@ const legalEntity = ref(legalEntities[0]!)
                           :question="part"
                           :required="isItemRequired(question, part, answers)"
                           :model-value="answers[part.questionKey]"
-                          @update:model-value="(v: unknown) => setAnswer(part.questionKey, v)"
+                          @update:model-value="(v: unknown) => setAnswer(part.questionKey, v, step)"
                         />
                       </div>
                     </div>
@@ -336,16 +402,26 @@ const legalEntity = ref(legalEntities[0]!)
                       :question="question"
                       :required="isQuestionRequired(question, answers)"
                       :model-value="answers[question.questionKey]"
-                      @update:model-value="(v: unknown) => setAnswer(question.questionKey, v)"
+                      @update:model-value="(v: unknown) => setAnswer(question.questionKey, v, step)"
                     />
                   </div>
                 </div>
 
-                <div v-if="isEditing(step)" class="mt-6 flex justify-end">
-                  <UButton icon="i-lucide-save" label="Save Details" color="neutral" class="!bg-[#4f7294] !text-white hover:!bg-[#426184]" @click="saveEdit(step)" />
+                <p v-if="stepMessages[step.id]" class="mt-6 text-right text-sm text-error">{{ stepMessages[step.id] }}</p>
+                <div class="mt-3 flex justify-end">
+                  <UButton icon="i-lucide-save" label="Save" color="neutral" class="!bg-[#4f7294] !text-white hover:!bg-[#426184]" @click="saveStep(step)" />
                 </div>
               </template>
             </UCard>
+            </template>
+            <!-- Content after the last step -->
+            <PreviewField
+              v-for="item in contentAt(activePhase, activePhase.steps.length)"
+              :key="item.question.id"
+              :question="item.question"
+              :required="false"
+              :model-value="undefined"
+            />
           </template>
         </main>
 
@@ -391,3 +467,27 @@ const legalEntity = ref(legalEntities[0]!)
     </div>
   </ClientOnly>
 </template>
+
+<style>
+/* A step's body eases open when it appears: it fades in and slides down a little. */
+@keyframes step-open {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.step-open {
+  animation: step-open 220ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step-open {
+    animation: none;
+  }
+}
+</style>

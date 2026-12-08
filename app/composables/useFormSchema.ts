@@ -1,5 +1,5 @@
 import type { FormSchema } from '~/utils/formSchema'
-import { defaultSchema } from '~/utils/formSchema'
+import { emptySchema } from '~/utils/formSchema'
 
 /** A saved form as the server returns it. */
 export interface FormRecord {
@@ -15,7 +15,7 @@ export interface FormRecord {
  * Kept in shared state. Saved forms are loaded and saved through /api/forms.
  */
 export function useFormSchema() {
-  return useState<FormSchema>('form-builder-schema', () => defaultSchema())
+  return useState<FormSchema>('form-builder-schema', () => emptySchema())
 }
 
 /** Which saved form is open, and its save state. `id` is null for a form not saved yet. */
@@ -37,9 +37,9 @@ export async function openForm(id: string) {
   record.value = { id: row.id, savedAt: row.updated_at, saving: false, error: null }
 }
 
-/** Starts a new unsaved form from the sample. */
+/** Starts a new, empty, unsaved form. */
 export function startNewForm() {
-  useFormSchema().value = defaultSchema()
+  useFormSchema().value = emptySchema()
   useFormRecord().value = { id: null, savedAt: null, saving: false, error: null }
 }
 

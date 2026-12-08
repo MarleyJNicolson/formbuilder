@@ -3,14 +3,20 @@ import type { ColumnWidth, ConditionChoice, ConditionOperator, PhaseDef, Questio
 import {
   answerItems,
   answerKeys,
+  contentAt,
   fieldTypeGroups,
   fieldTypeMap,
+  isAlertBlock,
+  isContent,
   isDisplayOnly,
+  isTemplate,
   makePhase,
   makeQuestion,
   makeStep,
-  stepStatuses,
-  toJsonSchema
+  componentJson,
+  phaseJson,
+  stepJson,
+  stepStatuses
 } from '~/utils/formSchema'
 
 const schema = useFormSchema()
@@ -19,7 +25,7 @@ const route = useRoute()
 const router = useRouter()
 
 // A form opened from the forms list must load before it can be edited or saved.
-// Until then the sample is not shown, so it cannot be saved over the real form.
+// Until then the form is not shown, so an empty form cannot be saved over the real one.
 const waitingForForm = computed(() => typeof route.query.id === 'string' && !record.value.id)
 
 // Tabs across the top are phases; the cards in the selected phase are steps; questions sit in steps.
@@ -56,9 +62,6 @@ function togglePanel(key: string) {
   openPanels[key] = !isOpen(key)
 }
 
-const jsonText = computed(() => JSON.stringify(toJsonSchema(schema.value), null, 2))
-const copied = ref(false)
-
 function selectPhase(phase: PhaseDef) {
   selectedPhaseId.value = phase.id
   selectedStepId.value = phase.steps[0]?.id ?? null
@@ -80,16 +83,27 @@ function removePhase(id: string) {
   selectPhase(schema.value.phases[0]!)
 }
 
-function addStep() {
-  if (!selectedPhase.value) return
-  const step = makeStep(`Step ${selectedPhase.value.steps.length + 1}`)
-  selectedPhase.value.steps.push(step)
+// Adds a step above the step at index. Index equal to the number of steps adds it after the last one.
+function addStepAt(phase: PhaseDef, index: number) {
+  const step = makeStep(`Step ${phase.steps.length + 1}`)
+  // Content above a step moves down with it. Content after the last step stays above a step added after it.
+  if (index < phase.steps.length) {
+    for (const item of phase.content ?? []) {
+      if (item.position >= index) item.position++
+    }
+  }
+  phase.steps.splice(index, 0, step)
   selectStep(step)
 }
 
 function removeStep(phase: PhaseDef, id: string) {
   if (phase.steps.length <= 1) return
+  const index = phase.steps.findIndex(s => s.id === id)
   phase.steps = phase.steps.filter(s => s.id !== id)
+  // Content below the removed step moves up with the steps it sits among.
+  for (const item of phase.content ?? []) {
+    if (item.position > index) item.position--
+  }
   if (selectedStepId.value === id) selectedStepId.value = phase.steps[0]?.id ?? null
 }
 
@@ -104,6 +118,32 @@ function moveItem<T>(list: T[], index: number, direction: -1 | 1) {
 function addQuestion(type: string) {
   if (!selectedStep.value) return
   selectedStep.value.questions.push(makeQuestion(type))
+}
+
+// Content (titles and alert blocks) comes from the Content group. A phase's plus menu offers a step or content.
+const contentTypes = fieldTypeGroups.find(group => group.group === 'content')?.types ?? []
+
+// The plus menu at a point in the phase: index is the step it sits above (the number of steps is the end).
+function phaseMenu(phase: PhaseDef, index = phase.steps.length) {
+  return [[
+    { label: 'Add step', icon: 'i-lucide-square-plus', onSelect: () => addStepAt(phase, index) },
+    {
+      label: 'Add content',
+      icon: 'i-lucide-type',
+      children: [contentTypes.map(type => ({
+        label: type.label,
+        onSelect: () => addPhaseContentAt(phase, index, type.key)
+      }))]
+    }
+  ]]
+}
+
+function addPhaseContentAt(phase: PhaseDef, index: number, type: string) {
+  phase.content = [...(phase.content ?? []), { position: index, question: makeQuestion(type) }]
+}
+
+function removePhaseContent(phase: PhaseDef, id: string) {
+  phase.content = (phase.content ?? []).filter(item => item.question.id !== id)
 }
 
 function removeQuestion(step: StepDef, id: string) {
@@ -168,14 +208,8 @@ function optionLetter(index: number) {
   return String.fromCharCode(65 + index)
 }
 
-async function copyJson() {
-  await navigator.clipboard.writeText(jsonText.value)
-  copied.value = true
-  setTimeout(() => (copied.value = false), 1500)
-}
-
-// Reset starts a new, unsaved form from the sample. It does not overwrite the saved one.
-function resetSchema() {
+// New form starts an empty, unsaved form. It does not overwrite the saved one.
+function newForm() {
   startNewForm()
   selectPhase(schema.value.phases[0]!)
   router.replace({ query: {} })
@@ -222,13 +256,13 @@ onMounted(async () => {
           <UButton to="/forms" icon="i-lucide-arrow-left" label="My forms" color="neutral" variant="ghost" />
           <UButton icon="i-lucide-save" label="Save" :loading="record.saving" @click="save" />
           <UButton to="/preview" icon="i-lucide-eye" label="Open preview" />
-          <UButton color="neutral" variant="outline" icon="i-lucide-rotate-ccw" label="Reset to sample" @click="resetSchema" />
+          <UButton color="neutral" variant="outline" icon="i-lucide-file-plus" label="New form" @click="newForm" />
         </div>
       </div>
 
-      <div class="grid grid-cols-1 gap-6 lg:grid-cols-[240px_1fr_320px]">
-        <!-- Palette -->
-        <UCard>
+      <div class="grid grid-cols-1 gap-6 lg:grid-cols-[240px_1fr]">
+        <!-- Palette: sticks to the top of the window while the form scrolls -->
+        <UCard class="lg:sticky lg:top-4 lg:self-start lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
           <template #header>
             <span class="font-medium">Field types</span>
           </template>
@@ -254,7 +288,7 @@ onMounted(async () => {
           </div>
         </UCard>
 
-        <div class="space-y-4">
+        <div class="min-w-0 space-y-4">
           <!-- Tabs across the top: phases -->
           <div class="flex flex-wrap items-center gap-2">
             <UButton
@@ -270,7 +304,8 @@ onMounted(async () => {
           </div>
 
           <!-- Phase: its step cards stacked top to bottom (design: Frame 358, step builder) -->
-          <section v-if="selectedPhase" class="overflow-hidden rounded-lg border border-[#a9a9a9] bg-white">
+          <div v-if="selectedPhase" class="flex flex-col gap-4 lg:flex-row lg:items-start">
+          <section class="min-w-0 flex-1 overflow-hidden rounded-lg border border-[#a9a9a9] bg-white">
             <div class="flex flex-wrap items-center justify-between gap-2 px-5 pt-4">
               <div class="flex items-center gap-2">
                 <UIcon :name="selectedPhase.icon" class="size-6" />
@@ -284,6 +319,15 @@ onMounted(async () => {
                 size="sm"
                 :aria-expanded="isOpen(panelKey('phase-edit', selectedPhase.id))"
                 @click="togglePanel(panelKey('phase-edit', selectedPhase.id))"
+              />
+              <UButton
+                icon="i-lucide-braces"
+                label="JSON"
+                color="neutral"
+                variant="outline"
+                size="sm"
+                :aria-expanded="isOpen(panelKey('phase-json', selectedPhase.id))"
+                @click="togglePanel(panelKey('phase-json', selectedPhase.id))"
               />
             </div>
 
@@ -309,287 +353,341 @@ onMounted(async () => {
               </div>
             </div>
 
-            <!-- Step cards, stacked top to bottom -->
+            <!-- Step cards, stacked top to bottom. Each step has a plus above it, and any content at that point. -->
             <div class="space-y-4 p-5">
+              <template v-for="(step, sIndex) in selectedPhase.steps" :key="step.id">
+              <div class="flex justify-center">
+                <UDropdownMenu :items="phaseMenu(selectedPhase, sIndex)">
+                  <UButton icon="i-lucide-plus" color="neutral" variant="outline" size="xs" :aria-label="`Add above step ${sIndex + 1}`" />
+                </UDropdownMenu>
+              </div>
+              <PhaseContentCard
+                v-for="item in contentAt(selectedPhase, sIndex)"
+                :key="item.question.id"
+                :item="item"
+                @remove="removePhaseContent(selectedPhase, item.question.id)"
+              />
               <div
-                v-for="(step, sIndex) in selectedPhase.steps"
-                :key="step.id"
-                class="overflow-hidden rounded-lg border border-[#a9a9a9] bg-white"
-                :class="selectedStep?.id === step.id ? 'ring-1 ring-primary' : ''"
-                @click="selectStep(step)"
+                class="flex flex-col gap-4 lg:flex-row lg:items-start"
               >
-                <div class="flex items-center justify-between gap-2 px-4 pt-4">
-                  <div class="flex items-center gap-2">
-                    <UIcon :name="step.icon" class="size-6" />
-                    <span class="text-xl">{{ step.title }}</span>
-                  </div>
-                  <UButton
-                    icon="i-lucide-pencil"
-                    color="neutral"
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Edit step"
-                    :aria-expanded="isOpen(panelKey('step-edit', step.id))"
-                    @click="togglePanel(panelKey('step-edit', step.id))"
-                  />
-                </div>
-
                 <div
-                  v-if="isOpen(panelKey('step-edit', step.id))"
-                  class="mx-4 mt-3 grid grid-cols-1 gap-3 rounded-lg bg-[#f1f1f1] p-4 md:grid-cols-3"
+                  class="relative min-w-0 flex-1 rounded-lg border border-[#a9a9a9] bg-white"
+                  :class="selectedStep?.id === step.id ? 'ring-1 ring-primary' : ''"
+                  @click="selectStep(step)"
                 >
-                  <UFormField label="Step title">
-                    <UInput v-model="step.title" class="w-full" />
-                  </UFormField>
-                  <UFormField label="Icon (Lucide name)">
-                    <UInput v-model="step.icon" class="w-full" placeholder="i-lucide-list-checks" />
-                  </UFormField>
-                </div>
-
-                <!-- Blue band holding the components -->
-                <div class="mx-5 my-4 space-y-3 bg-[#cae4ff] p-2">
-                  <p v-if="step.questions.length === 0" class="py-6 text-center text-sm text-muted">
-                    No components yet. Pick a field type on the left.
-                  </p>
-
-                  <!-- Components -->
-                  <div
-                    v-for="(question, index) in step.questions"
-                    :key="question.id"
-                    class="overflow-hidden rounded-lg border border-[#a9a9a9] bg-white"
-                  >
-                    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[#dbe9f7] bg-[#f5faff] px-4 py-2">
-                      <div class="flex flex-wrap items-center gap-4">
-                        <span class="flex items-center gap-2 font-semibold">
-                          <UIcon name="i-lucide-id-card" class="size-5" />
-                          {{ fieldTypeMap[question.type]?.label ?? question.type }}
-                        </span>
-                        <UCheckbox v-if="!isDisplayOnly(question)" v-model="question.required" label="Required" />
-                        <UCheckbox v-if="!isDisplayOnly(question)" v-model="question.inSummary" label="In summary" />
-                      </div>
-                      <div class="flex gap-1">
-                        <UButton
-                          icon="i-lucide-pencil"
-                          color="neutral"
-                          variant="ghost"
-                          size="xs"
-                          aria-label="Edit field"
-                          :aria-expanded="isOpen(panelKey('q-edit', question.id))"
-                          @click="togglePanel(panelKey('q-edit', question.id))"
-                        />
-                        <UButton icon="i-lucide-arrow-up" color="neutral" variant="ghost" size="xs" :disabled="index === 0" aria-label="Move up" @click="moveItem(step.questions, index, -1)" />
-                        <UButton icon="i-lucide-arrow-down" color="neutral" variant="ghost" size="xs" :disabled="index === step.questions.length - 1" aria-label="Move down" @click="moveItem(step.questions, index, 1)" />
-                        <UButton icon="i-lucide-trash-2" color="error" variant="ghost" size="xs" aria-label="Delete field" @click="removeQuestion(step, question.id)" />
-                      </div>
+                  <div class="flex items-center justify-between gap-2 px-4 pt-4">
+                    <div class="flex items-center gap-2">
+                      <UIcon :name="step.icon" class="size-6" />
+                      <span class="text-xl">{{ step.title }}</span>
                     </div>
-
-                    <div class="space-y-3 p-4">
-                      <!-- Parts editor for a component made of several answers -->
-                      <div v-if="isOpen(panelKey('q-edit', question.id)) && question.parts.length && !isDisplayOnly(question)" class="space-y-3 rounded-lg bg-[#f1f1f1] p-4">
-                        <div v-for="part in question.parts" :key="part.id" class="space-y-3 rounded-lg bg-white p-3">
-                          <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-                            <UFormField label="Part label">
-                              <UInput v-model="part.label" class="w-full" />
-                            </UFormField>
-                            <UFormField label="Width">
-                              <USelect v-model="part.width" :items="widthItems" class="w-full" />
-                            </UFormField>
-                            <UFormField label="Input type">
-                              <USelect v-model="part.type" :items="partTypeItems" class="w-full" />
-                            </UFormField>
-                          </div>
-                          <UFormField v-if="part.type === 'smart_select'" label="Options (one per line)">
-                            <UTextarea
-                              :model-value="optionsText(part)"
-                              :rows="2"
-                              class="w-full"
-                              @update:model-value="(v: string) => setOptions(part, v)"
-                            />
-                          </UFormField>
-                          <div class="flex items-center justify-between">
-                            <div class="flex items-center gap-4">
-                              <UCheckbox v-model="part.required" label="Required" />
-                              <UCheckbox v-model="part.saved" label="Saved as an answer" />
-                            </div>
-                            <UButton
-                              icon="i-lucide-trash-2"
-                              color="error"
-                              variant="ghost"
-                              size="xs"
-                              label="Remove part"
-                              :disabled="question.parts.length <= 1"
-                              @click="removePart(question, part.id)"
-                            />
-                          </div>
-                        </div>
-                        <UButton icon="i-lucide-plus" label="Add part" color="neutral" variant="outline" size="sm" @click="addPart(question)" />
-                      </div>
-
-                      <!-- Edit form, opened with the pencil -->
-                      <div v-if="isOpen(panelKey('q-edit', question.id)) && (!question.parts.length || isDisplayOnly(question))" class="space-y-3 rounded-lg bg-[#f1f1f1] p-4">
-                        <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
-                          <UFormField label="Label" class="md:col-span-2">
-                            <UInput v-model="question.label" class="w-full" />
-                          </UFormField>
-                          <UFormField label="Width">
-                            <USelect v-model="question.width" :items="widthItems" class="w-full" />
-                          </UFormField>
-                        </div>
-                        <!-- Template: the values it displays, each a part. Templates have no placeholder. -->
-                        <div v-if="isDisplayOnly(question)" class="space-y-2 rounded-lg bg-white p-3">
-                          <p class="text-sm font-semibold">Values the template displays</p>
-                          <div v-for="part in question.parts" :key="part.id" class="flex items-center gap-2">
-                            <UInput v-model="part.label" class="w-full" />
-                            <UButton icon="i-lucide-trash-2" color="error" variant="ghost" size="xs" aria-label="Remove value" @click="removePart(question, part.id)" />
-                          </div>
-                          <UButton icon="i-lucide-plus" label="Add value" color="neutral" variant="outline" size="sm" @click="addPart(question)" />
-                        </div>
-                        <UFormField v-else label="Placeholder or help text">
-                          <UInput v-model="question.placeholder" class="w-full" />
-                        </UFormField>
-                        <UFormField
-                          v-if="fieldTypeMap[question.type]?.hasOptions"
-                          label="Options (one per line)"
-                        >
-                          <UTextarea
-                            :model-value="optionsText(question)"
-                            :rows="3"
-                            class="w-full"
-                            @update:model-value="(v: string) => setOptions(question, v)"
-                          />
-                        </UFormField>
-                      </div>
-
-                      <!-- Preview of the component as it appears in the design -->
-                      <template v-else>
-                        <!-- Parts of a component, side by side as in the design -->
-                        <div v-if="question.parts.length && !isDisplayOnly(question)" class="grid grid-cols-1 gap-3 rounded-lg bg-[#f1f1f1] p-3 md:grid-cols-3">
-                          <div v-for="part in question.parts" :key="part.id" class="space-y-1">
-                            <p class="text-sm font-semibold">{{ part.label }}</p>
-                            <div v-if="part.type === 'smart_select'" class="text-sm text-[#9a9a9a]">{{ part.options[0] ?? 'Select' }}</div>
-                            <div v-else class="border-b border-[#6c6c6c] py-1 text-sm text-[#9a9a9a]">{{ part.placeholder || 'Placeholder' }}</div>
-                          </div>
-                        </div>
-                        <p v-if="!question.parts.length || isDisplayOnly(question)" class="font-semibold">{{ question.label || 'Untitled field' }}</p>
-                        <ul v-if="isDisplayOnly(question) && question.parts.length" class="list-disc space-y-1 pl-5 text-sm">
-                          <li v-for="part in question.parts" :key="part.id">{{ part.label }}</li>
-                        </ul>
-                        <ul v-if="fieldTypeMap[question.type]?.hasOptions" class="space-y-1">
-                          <li
-                            v-for="(option, oIndex) in question.options"
-                            :key="oIndex"
-                            class="flex items-center gap-2 rounded bg-[#f1f1f1] px-2 py-1 text-sm"
-                          >
-                            <span class="flex size-5 items-center justify-center rounded border border-[#8f8f8f] text-xs">{{ optionLetter(oIndex) }}</span>
-                            {{ option }}
-                          </li>
-                        </ul>
-                        <div
-                          v-else-if="!isDisplayOnly(question) && !['checkbox', 'name'].includes(question.type)"
-                          class="border-b border-[#6c6c6c] py-1 text-sm text-[#9a9a9a]"
-                        >
-                          {{ question.placeholder || 'Placeholder' }}
-                        </div>
-                      </template>
-
-                      <!-- Component advanced settings: Hide when, Required when -->
-                      <div class="border-t border-[#dbe9f7] pt-3">
-                        <UButton
-                          label="Advanced settings"
-                          icon="i-lucide-settings"
-                          color="neutral"
-                          variant="ghost"
-                          size="sm"
-                          class="text-[#36424a]"
-                          :aria-expanded="isOpen(panelKey('q-adv', question.id))"
-                          @click="togglePanel(panelKey('q-adv', question.id))"
-                        />
-                        <div
-                          v-if="isOpen(panelKey('q-adv', question.id))"
-                          class="mt-2 space-y-3 border-l-2 border-[#1f1f1f] bg-[#f1f1f1] p-3"
-                        >
-                          <div class="rounded-[10px] border border-[#cdcdcd] bg-[#e9e9e9] p-3">
-                            <ConditionEditor v-model="question.hideWhen" label="Hide when" :choices="conditionChoices(question)" />
-                          </div>
-                          <div class="rounded-[10px] border border-[#cdcdcd] bg-[#e9e9e9] p-3">
-                            <ConditionEditor v-model="question.requiredWhen" label="Required when" :choices="conditionChoices(question)" />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Step footer: advanced settings and disable edit -->
-                <div class="space-y-3 border-t border-[#e5e5e5] px-4 py-3">
-                  <div class="flex flex-wrap items-center gap-4">
                     <UButton
-                      label="Advanced settings"
-                      icon="i-lucide-settings"
+                      icon="i-lucide-pencil"
                       color="neutral"
                       variant="ghost"
-                      size="sm"
-                      class="text-[#36424a]"
-                      :aria-expanded="isOpen(panelKey('step-adv', step.id))"
-                      @click="togglePanel(panelKey('step-adv', step.id))"
+                      size="xs"
+                      aria-label="Edit step"
+                      :aria-expanded="isOpen(panelKey('step-edit', step.id))"
+                      @click="togglePanel(panelKey('step-edit', step.id))"
                     />
-                    <UCheckbox v-model="step.disableEdit" label="Disable edit" />
                   </div>
 
-                  <div v-if="isOpen(panelKey('step-adv', step.id))" class="space-y-4 rounded bg-[#f1f1f1] p-4">
-                    <div class="flex flex-wrap items-center gap-3">
-                      <UCheckbox v-model="step.optional" label="Optional (Enabled switch)" />
-                      <UButton icon="i-lucide-arrow-up" color="neutral" variant="outline" size="xs" label="Move up" :disabled="sIndex === 0" @click="moveItem(selectedPhase.steps, sIndex, -1)" />
-                      <UButton icon="i-lucide-arrow-down" color="neutral" variant="outline" size="xs" label="Move down" :disabled="sIndex === selectedPhase.steps.length - 1" @click="moveItem(selectedPhase.steps, sIndex, 1)" />
-                      <UButton icon="i-lucide-trash-2" color="error" variant="ghost" size="xs" label="Delete step" :disabled="selectedPhase.steps.length <= 1" @click="removeStep(selectedPhase, step.id)" />
+                  <div
+                    v-if="isOpen(panelKey('step-edit', step.id))"
+                    class="mx-4 mt-3 grid grid-cols-1 gap-3 rounded-lg bg-[#f1f1f1] p-4 md:grid-cols-3"
+                  >
+                    <UFormField label="Step title">
+                      <UInput v-model="step.title" class="w-full" />
+                    </UFormField>
+                    <UFormField label="Icon (Lucide name)">
+                      <UInput v-model="step.icon" class="w-full" placeholder="i-lucide-list-checks" />
+                    </UFormField>
+                  </div>
+
+                  <!-- Blue band holding the components -->
+                  <div class="mx-5 my-4 space-y-3 bg-[#cae4ff] p-2">
+                    <p v-if="step.questions.length === 0" class="py-6 text-center text-sm text-muted">
+                      No components yet. Pick a field type on the left.
+                    </p>
+
+                    <!-- Components -->
+                    <div
+                      v-for="(question, index) in step.questions"
+                      :key="question.id"
+                      class="flex flex-col gap-3 lg:flex-row lg:items-start"
+                    >
+                      <div
+                        class="relative min-w-0 flex-1 rounded-lg border border-[#a9a9a9] bg-white"
+                      >
+                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-t-lg border-b border-[#dbe9f7] bg-[#f5faff] px-4 py-2">
+                          <div class="flex flex-wrap items-center gap-4">
+                            <span class="flex items-center gap-2 font-semibold">
+                              <UIcon name="i-lucide-id-card" class="size-5" />
+                              {{ fieldTypeMap[question.type]?.label ?? question.type }}
+                            </span>
+                            <UCheckbox v-if="!isDisplayOnly(question)" v-model="question.required" label="Required" />
+                            <UCheckbox v-if="!isDisplayOnly(question)" v-model="question.inSummary" label="In summary" />
+                          </div>
+                          <div class="flex gap-1">
+                            <UButton
+                              icon="i-lucide-braces"
+                              label="JSON"
+                              color="neutral"
+                              variant="ghost"
+                              size="xs"
+                              :aria-expanded="isOpen(panelKey('q-json', question.id))"
+                              @click="togglePanel(panelKey('q-json', question.id))"
+                            />
+                            <UButton
+                              icon="i-lucide-pencil"
+                              color="neutral"
+                              variant="ghost"
+                              size="xs"
+                              aria-label="Edit field"
+                              :aria-expanded="isOpen(panelKey('q-edit', question.id))"
+                              @click="togglePanel(panelKey('q-edit', question.id))"
+                            />
+                            <UButton icon="i-lucide-arrow-up" color="neutral" variant="ghost" size="xs" :disabled="index === 0" aria-label="Move up" @click="moveItem(step.questions, index, -1)" />
+                            <UButton icon="i-lucide-arrow-down" color="neutral" variant="ghost" size="xs" :disabled="index === step.questions.length - 1" aria-label="Move down" @click="moveItem(step.questions, index, 1)" />
+                            <UButton icon="i-lucide-trash-2" color="error" variant="ghost" size="xs" aria-label="Delete field" @click="removeQuestion(step, question.id)" />
+                          </div>
+                        </div>
+
+                        <div class="space-y-3 p-4">
+                          <!-- Parts editor for a component made of several answers -->
+                          <div v-if="isOpen(panelKey('q-edit', question.id)) && question.parts.length && !isDisplayOnly(question)" class="space-y-3 rounded-lg bg-[#f1f1f1] p-4">
+                            <div v-for="part in question.parts" :key="part.id" class="space-y-3 rounded-lg bg-white p-3">
+                              <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+                                <UFormField label="Part label">
+                                  <UInput v-model="part.label" class="w-full" />
+                                </UFormField>
+                                <UFormField label="Width">
+                                  <USelect v-model="part.width" :items="widthItems" class="w-full" />
+                                </UFormField>
+                                <UFormField label="Input type">
+                                  <USelect v-model="part.type" :items="partTypeItems" class="w-full" />
+                                </UFormField>
+                              </div>
+                              <UFormField v-if="part.type === 'smart_select'" label="Options (one per line)">
+                                <UTextarea
+                                  :model-value="optionsText(part)"
+                                  :rows="2"
+                                  class="w-full"
+                                  @update:model-value="(v: string) => setOptions(part, v)"
+                                />
+                              </UFormField>
+                              <div class="flex items-center justify-between">
+                                <div class="flex items-center gap-4">
+                                  <UCheckbox v-model="part.required" label="Required" />
+                                  <UCheckbox v-model="part.saved" label="Saved as an answer" />
+                                </div>
+                                <UButton
+                                  icon="i-lucide-trash-2"
+                                  color="error"
+                                  variant="ghost"
+                                  size="xs"
+                                  label="Remove part"
+                                  :disabled="question.parts.length <= 1"
+                                  @click="removePart(question, part.id)"
+                                />
+                              </div>
+                            </div>
+                            <UButton icon="i-lucide-plus" label="Add part" color="neutral" variant="outline" size="sm" @click="addPart(question)" />
+                          </div>
+
+                          <!-- Edit form, opened with the pencil -->
+                          <div v-if="isOpen(panelKey('q-edit', question.id)) && (!question.parts.length || isDisplayOnly(question))" class="space-y-3 rounded-lg bg-[#f1f1f1] p-4">
+                            <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+                              <UFormField :label="question.type === 'declaration' ? 'Confirmation message' : isAlertBlock(question) ? 'Title' : isContent(question) ? 'Text' : 'Label'" class="md:col-span-2">
+                                <UInput v-model="question.label" class="w-full" />
+                              </UFormField>
+                              <UFormField label="Width">
+                                <USelect v-model="question.width" :items="widthItems" class="w-full" />
+                              </UFormField>
+                            </div>
+                            <!-- Alert block: its message, shown under the title -->
+                            <UFormField v-if="isAlertBlock(question)" label="Message">
+                              <UTextarea v-model="question.message" :rows="3" class="w-full" />
+                            </UFormField>
+                            <!-- Declaration: its text, shown above the confirmation message -->
+                            <UFormField v-if="question.type === 'declaration'" label="Declaration text">
+                              <UTextarea v-model="question.declarationText" :rows="4" class="w-full" />
+                            </UFormField>
+                            <!-- Template: the values it displays, each a part. Templates have no placeholder. -->
+                            <div v-if="isTemplate(question)" class="space-y-2 rounded-lg bg-white p-3">
+                              <p class="text-sm font-semibold">Values the template displays</p>
+                              <div v-for="part in question.parts" :key="part.id" class="flex items-center gap-2">
+                                <UInput v-model="part.label" class="w-full" />
+                                <UButton icon="i-lucide-trash-2" color="error" variant="ghost" size="xs" aria-label="Remove value" @click="removePart(question, part.id)" />
+                              </div>
+                              <UButton icon="i-lucide-plus" label="Add value" color="neutral" variant="outline" size="sm" @click="addPart(question)" />
+                            </div>
+                            <UFormField v-else-if="!isContent(question)" label="Placeholder or help text">
+                              <UInput v-model="question.placeholder" class="w-full" />
+                            </UFormField>
+                            <UFormField
+                              v-if="fieldTypeMap[question.type]?.hasOptions"
+                              label="Options (one per line)"
+                            >
+                              <UTextarea
+                                :model-value="optionsText(question)"
+                                :rows="3"
+                                class="w-full"
+                                @update:model-value="(v: string) => setOptions(question, v)"
+                              />
+                            </UFormField>
+                          </div>
+
+                          <!-- Preview of the component as it appears in the design -->
+                          <template v-else>
+                            <!-- Parts of a component, side by side as in the design -->
+                            <div v-if="question.parts.length && !isDisplayOnly(question)" class="grid grid-cols-1 gap-3 rounded-lg bg-[#f1f1f1] p-3 md:grid-cols-3">
+                              <div v-for="part in question.parts" :key="part.id" class="space-y-1">
+                                <p class="text-sm font-semibold">{{ part.label }}</p>
+                                <div v-if="part.type === 'smart_select'" class="text-sm text-[#9a9a9a]">{{ part.options[0] ?? 'Select' }}</div>
+                                <div v-else class="border-b border-[#6c6c6c] py-1 text-sm text-[#9a9a9a]">{{ part.placeholder || 'Placeholder' }}</div>
+                              </div>
+                            </div>
+                            <UAlert
+                              v-if="isAlertBlock(question)"
+                              :title="question.label || 'Alert block'"
+                              :description="question.message || undefined"
+                              color="info"
+                              variant="subtle"
+                              icon="i-lucide-info"
+                            />
+                            <p v-else-if="!question.parts.length || isDisplayOnly(question)" class="font-semibold">{{ question.label || 'Untitled field' }}</p>
+                            <ul v-if="isDisplayOnly(question) && question.parts.length" class="list-disc space-y-1 pl-5 text-sm">
+                              <li v-for="part in question.parts" :key="part.id">{{ part.label }}</li>
+                            </ul>
+                            <ul v-if="fieldTypeMap[question.type]?.hasOptions" class="space-y-1">
+                              <li
+                                v-for="(option, oIndex) in question.options"
+                                :key="oIndex"
+                                class="flex items-center gap-2 rounded bg-[#f1f1f1] px-2 py-1 text-sm"
+                              >
+                                <span class="flex size-5 items-center justify-center rounded border border-[#8f8f8f] text-xs">{{ optionLetter(oIndex) }}</span>
+                                {{ option }}
+                              </li>
+                            </ul>
+                            <div
+                              v-else-if="!isDisplayOnly(question) && !['checkbox', 'name'].includes(question.type)"
+                              class="border-b border-[#6c6c6c] py-1 text-sm text-[#9a9a9a]"
+                            >
+                              {{ question.placeholder || 'Placeholder' }}
+                            </div>
+                          </template>
+
+                          <!-- Component advanced settings: Hide when, Required when -->
+                          <div class="border-t border-[#dbe9f7] pt-3">
+                            <UButton
+                              label="Advanced settings"
+                              icon="i-lucide-settings"
+                              color="neutral"
+                              variant="ghost"
+                              size="sm"
+                              class="text-[#36424a]"
+                              :aria-expanded="isOpen(panelKey('q-adv', question.id))"
+                              @click="togglePanel(panelKey('q-adv', question.id))"
+                            />
+                            <div
+                              v-if="isOpen(panelKey('q-adv', question.id))"
+                              class="mt-2 space-y-3 border-l-2 border-[#1f1f1f] bg-[#f1f1f1] p-3"
+                            >
+                              <div class="rounded-[10px] border border-[#cdcdcd] bg-[#e9e9e9] p-3">
+                                <ConditionEditor v-model="question.hideWhen" label="Hide when" :choices="conditionChoices(question)" />
+                              </div>
+                              <div class="rounded-[10px] border border-[#cdcdcd] bg-[#e9e9e9] p-3">
+                                <ConditionEditor v-model="question.requiredWhen" label="Required when" :choices="conditionChoices(question)" />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <!-- Field JSON: beside the card on wide screens, below it on narrow ones -->
+                      <pre
+                        v-if="isOpen(panelKey('q-json', question.id))"
+                        class="mx-4 mb-4 max-h-[70vh] overflow-auto rounded-md bg-elevated p-3 text-xs lg:sticky lg:top-4 lg:mx-0 lg:mb-0 lg:w-72 lg:shrink-0"
+                      >{{ JSON.stringify(componentJson(question), null, 2) }}</pre>
+                    </div>
+                  </div>
+
+                  <!-- Step footer: advanced settings and disable edit -->
+                  <div class="space-y-3 border-t border-[#e5e5e5] px-4 py-3">
+                    <div class="flex flex-wrap items-center gap-4">
+                      <UButton
+                        label="Advanced settings"
+                        icon="i-lucide-settings"
+                        color="neutral"
+                        variant="ghost"
+                        size="sm"
+                        class="text-[#36424a]"
+                        :aria-expanded="isOpen(panelKey('step-adv', step.id))"
+                        @click="togglePanel(panelKey('step-adv', step.id))"
+                      />
+                      <UCheckbox v-model="step.disableEdit" label="Disable edit" />
                     </div>
 
-                    <div class="space-y-4">
-                      <div class="rounded-[10px] border border-[#cdcdcd] bg-[#e9e9e9] p-3">
-                        <ConditionEditor
-                          v-model="step.lockedWhen"
-                          label="Locked when"
-                          :choices="stepChoices(step)"
-                          :operators="stepLockOperators"
-                          :value-options="stepLockValues"
-                        />
+                    <div v-if="isOpen(panelKey('step-adv', step.id))" class="space-y-4 rounded bg-[#f1f1f1] p-4">
+                      <div class="flex flex-wrap items-center gap-3">
+                        <UCheckbox v-model="step.optional" label="Optional (Enabled switch)" />
+                        <UButton icon="i-lucide-arrow-up" color="neutral" variant="outline" size="xs" label="Move up" :disabled="sIndex === 0" @click="moveItem(selectedPhase.steps, sIndex, -1)" />
+                        <UButton icon="i-lucide-arrow-down" color="neutral" variant="outline" size="xs" label="Move down" :disabled="sIndex === selectedPhase.steps.length - 1" @click="moveItem(selectedPhase.steps, sIndex, 1)" />
+                        <UButton icon="i-lucide-trash-2" color="error" variant="ghost" size="xs" label="Delete step" :disabled="selectedPhase.steps.length <= 1" @click="removeStep(selectedPhase, step.id)" />
                       </div>
 
-                      <div class="space-y-3 rounded-[10px] border border-[#cdcdcd] bg-[#e9e9e9] p-3">
-                        <p class="text-sm font-semibold text-[#36424a]">User step disabling</p>
-                        <USwitch v-model="step.userCanDisable" label="Allow step disabling" />
-                        <p class="text-xs text-muted">Lets the user remove this step from the sale.</p>
-                        <UFormField v-if="step.userCanDisable" label="Reasons for disabling (one per line)">
-                          <UTextarea
-                            :model-value="step.disableReasons.join('\n')"
-                            :rows="3"
-                            class="w-full"
-                            @update:model-value="(v: string) => setDisableReasons(step, v)"
+                      <div class="space-y-4">
+                        <div class="rounded-[10px] border border-[#cdcdcd] bg-[#e9e9e9] p-3">
+                          <ConditionEditor
+                            v-model="step.lockedWhen"
+                            label="Locked when"
+                            :choices="stepChoices(step)"
+                            :operators="stepLockOperators"
+                            :value-options="stepLockValues"
                           />
-                        </UFormField>
+                        </div>
+
+                        <div class="space-y-3 rounded-[10px] border border-[#cdcdcd] bg-[#e9e9e9] p-3">
+                          <p class="text-sm font-semibold text-[#36424a]">User step disabling</p>
+                          <USwitch v-model="step.userCanDisable" label="Allow step disabling" />
+                          <p class="text-xs text-muted">Lets the user remove this step from the sale.</p>
+                          <UFormField v-if="step.userCanDisable" label="Reasons for disabling (one per line)">
+                            <UTextarea
+                              :model-value="step.disableReasons.join('\n')"
+                              :rows="3"
+                              class="w-full"
+                              @update:model-value="(v: string) => setDisableReasons(step, v)"
+                            />
+                          </UFormField>
+                        </div>
                       </div>
                     </div>
                   </div>
                 </div>
               </div>
+              </template>
 
-              <UButton icon="i-lucide-plus" color="neutral" variant="outline" block label="Add step" @click="addStep" />
+              <PhaseContentCard
+                v-for="item in contentAt(selectedPhase, selectedPhase.steps.length)"
+                :key="item.question.id"
+                :item="item"
+                @remove="removePhaseContent(selectedPhase, item.question.id)"
+              />
+
+              <div class="flex justify-center">
+                <UDropdownMenu :items="phaseMenu(selectedPhase)">
+                  <UButton icon="i-lucide-plus" color="neutral" variant="outline" aria-label="Add step or content" />
+                </UDropdownMenu>
+              </div>
             </div>
           </section>
+          <!-- Phase JSON: beside the phase on wide screens, below it on narrow ones -->
+          <pre
+            v-if="selectedPhase && isOpen(panelKey('phase-json', selectedPhase.id))"
+            class="mx-4 mb-4 max-h-[70vh] overflow-auto rounded-md bg-elevated p-3 text-xs lg:sticky lg:top-4 lg:mx-0 lg:mb-0 lg:w-72 lg:shrink-0"
+          >{{ JSON.stringify(selectedPhase && phaseJson(selectedPhase), null, 2) }}</pre>
+          </div>
         </div>
 
-        <!-- JSON -->
-        <div class="space-y-4">
-          <UCard>
-            <template #header>
-              <div class="flex items-center justify-between">
-                <span class="font-medium">JSON</span>
-                <UButton :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'" :label="copied ? 'Copied' : 'Copy'" size="xs" color="neutral" variant="outline" @click="copyJson" />
-              </div>
-            </template>
-            <pre class="max-h-96 overflow-auto rounded-md bg-elevated p-3 text-xs">{{ jsonText }}</pre>
-          </UCard>
-        </div>
       </div>
     </UContainer>
   </ClientOnly>
