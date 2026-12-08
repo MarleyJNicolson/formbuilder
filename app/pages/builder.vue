@@ -255,7 +255,7 @@ onMounted(async () => {
           </span>
           <UButton to="/forms" icon="i-lucide-arrow-left" label="My forms" color="neutral" variant="ghost" />
           <UButton icon="i-lucide-save" label="Save" :loading="record.saving" @click="save" />
-          <UButton to="/preview" icon="i-lucide-eye" label="Open preview" />
+          <UButton :to="record.id ? { path: '/preview', query: { id: record.id } } : '/preview'" icon="i-lucide-eye" label="Open preview" />
           <UButton color="neutral" variant="outline" icon="i-lucide-file-plus" label="New form" @click="newForm" />
         </div>
       </div>

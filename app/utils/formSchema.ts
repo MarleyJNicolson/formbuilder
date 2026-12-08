@@ -662,7 +662,7 @@ export function withStepFlags(phases: PhaseDef[], answers: Answers): Answers {
 /** Component names used in the Figma tech doc's JSON examples. Other types keep their own key. */
 const jsonComponentType: Record<string, string> = {
   text: 'input',
-  name: 'input',
+  name: 'title_and_name',
   radio: 'Radio',
   checkbox: 'CheckBox',
   declaration: 'declaration',

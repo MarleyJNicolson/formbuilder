@@ -22,6 +22,10 @@ import {
 
 const schema = useFormSchema()
 const route = useRoute()
+const record = useFormRecord()
+
+// Back to the builder keeps the open form's id, so Save updates it rather than creating a copy.
+const backToBuilder = computed(() => record.value.id ? { path: '/builder', query: { id: record.value.id } } : { path: '/builder' })
 
 // Opening from the forms list loads the saved form. Opening without an id shows the form being edited.
 onMounted(async () => {
@@ -225,26 +229,15 @@ onMounted(() => {
   resetOpenSteps()
 })
 
-const legalEntities = ['Drive Motor retail LTD', 'Vauxhall & Citroen', 'AB Motor Group']
-const legalEntity = ref(legalEntities[0]!)
+
 </script>
 
 <template>
   <ClientOnly>
     <div class="min-h-screen bg-default">
-      <!-- Header: legal entity, navigation, account -->
+      <!-- Header: navigation and account -->
       <header class="itc-header text-white">
         <div class="mx-auto flex max-w-7xl items-center justify-between gap-6 px-6 py-4">
-          <div class="flex items-center gap-6">
-            <div class="flex h-10 w-10 items-center justify-center rounded-md bg-white/10 text-xs font-semibold">
-              ITC
-            </div>
-            <div>
-              <p class="text-xs opacity-80">Legal Entity</p>
-              <USelect v-model="legalEntity" :items="legalEntities" size="sm" variant="none" class="text-white" />
-            </div>
-          </div>
-
           <nav class="hidden items-center gap-6 text-sm md:flex">
             <a href="#" class="border-r border-white/30 pr-6">Sales</a>
             <a href="#" class="border-r border-white/30 pr-6">Reports</a>
@@ -254,7 +247,7 @@ const legalEntity = ref(legalEntities[0]!)
           <div class="flex items-center gap-4 text-sm">
             <span class="flex items-center gap-2 opacity-90"><UIcon name="i-lucide-refresh-cw" /> Change Site</span>
             <span class="flex items-center gap-2"><UIcon name="i-lucide-user-circle" /> Signed-in user</span>
-            <UButton to="/builder" variant="ghost" color="neutral" size="sm" icon="i-lucide-pencil" aria-label="Back to builder" />
+            <UButton :to="backToBuilder" variant="ghost" color="neutral" size="sm" icon="i-lucide-pencil" aria-label="Back to builder" />
           </div>
         </div>
       </header>
